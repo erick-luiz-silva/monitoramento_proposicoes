@@ -162,9 +162,7 @@ O universo é de versões legislativas da carteira filtrada, claramente rotulado
 
 ### RF08 — Inclusão manual
 
-Aceitar identificação ou link oficial validado da Câmara, reutilizando resolução e modo de carga existentes. Não buscar URLs arbitrárias fornecidas pelo usuário. Casa Senado fica explicitamente indisponível para inclusão até sua integração, sem impedir consulta de versões já carregadas.
-
-A fase 6 do roteiro do Senado (inclusão manual do Senado) não deve ser construída no fluxo do n8n que lê a planilha, porque esse fluxo será substituído. Ela entra depois, direto na inclusão do sistema. Até lá, as 9 acompanhadas do Senado da seed e os gêmeos ligados às monitoradas da Câmara já são carregados todo dia.
+Quem inclui escolhe a casa (Câmara ou Senado) e o sistema procura só nela. Aceita identificação ou link oficial da casa escolhida (Senado: link de matéria ou de processo da API), reutilizando resolução e modo de carga existentes. Não buscar URLs arbitrárias fornecidas pelo usuário.
 
 Persistir solicitação, solicitante, estado e resultado. A solicitação não expira após duas horas; tentativas têm espaçamento controlado e deduplicação, sem repetição contínua ilimitada.
 

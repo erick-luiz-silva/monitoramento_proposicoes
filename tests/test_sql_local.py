@@ -876,8 +876,15 @@ class FuncoesGestaoTests(_ComDados):
         self.cur.execute("INSERT INTO gestao.inclusao_manual (entrada, chave_entrada, estado, erro) "
                          "VALUES ('PL 7/2026', 'CD:PL 7/2026', 'falhou', 'x') RETURNING id")
         pid = self.cur.fetchone()[0]
+        # pedido SF gravado com o default 'CD' (app novo no ar antes do setup_db); sob o CHECK antigo
+        self.cur.execute("INSERT INTO gestao.inclusao_manual (entrada, chave_entrada, estado, erro) "
+                         "VALUES ('PL 3/2026', 'SF:PL 3/2026', 'falhou', 'x') RETURNING id, casa")
+        pid_sf, casa_antes = self.cur.fetchone()
+        self.assertEqual(casa_antes, "CD")
         from setup_db import aplicar_schemas
         aplicar_schemas(self.cur)
+        self.cur.execute("SELECT casa FROM gestao.inclusao_manual WHERE id = %s", (pid_sf,))
+        self.assertEqual(self.cur.fetchone()[0], "SF")
         self.cur.execute("SELECT conname FROM pg_constraint WHERE conrelid = 'gestao.inclusao_manual'::regclass "
                          "AND pg_get_constraintdef(oid) LIKE '%casa%'")
         self.assertEqual([r[0] for r in self.cur.fetchall()], ["ck_inclusao_manual_casa"])

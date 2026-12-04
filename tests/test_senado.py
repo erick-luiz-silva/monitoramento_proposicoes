@@ -180,7 +180,7 @@ class CamaraIgnoraSenadoTests(unittest.TestCase):
             sf_existentes=(set(), set()), sf_resultado="erro: 503", cd_existentes=[set(), set()],
             levanta=(RuntimeError, "^Nenhuma proposição incluída pôde ser carregada.$"),
         )
-        self.assertEqual(eventos, [])
+        self.assertEqual(eventos, ["silver", "api"])  # silver e api rodam antes de a exceção subir
         # só uma das casas carregou: não levanta
         self._inclusao(sf_existentes=(set(), set()), sf_resultado="erro: 503")
         self._inclusao(cd_existentes=[set(), set()])

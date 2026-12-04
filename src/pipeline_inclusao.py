@@ -8,7 +8,9 @@ continua sendo da carga diária.
 
 Diferente da carga diária (onde a falha do Senado vira aviso), aqui uma falha do
 Senado depois da bronze deixa o job vermelho, por decisão do desenho; ela só é
-levantada no fim, depois de silver, dimensões e api. Partido/UF de senador novo só
+levantada no fim, depois de silver, dimensões e api. O mesmo vale para "nenhuma
+ausente carregada": uma acompanhada que falha sempre não impede que a do pedido, já
+na bronze, chegue ao cache. Prioridade ao levantar: nenhuma carregada, Senado, deputados. Partido/UF de senador novo só
 chega na carga diária (carregar_dim_senador não roda aqui).
 """
 
@@ -53,12 +55,13 @@ def executar_pipeline_inclusao():
             for id_processo in ausentes_sf:
                 if carregar_processo(conn, id_processo).startswith("erro"):
                     erros_sf += 1
+    erro_nenhuma = None
     if ausentes or ausentes_sf:
         with get_connection() as conn:
             existentes = carregar_ids_existentes(conn)
             existentes_sf = ids_existentes_sf(conn, ausentes_sf) if ausentes_sf else set()
         if not any(id_prop in existentes for id_prop in ausentes) and not existentes_sf:
-            raise RuntimeError("Nenhuma proposição incluída pôde ser carregada.")
+            erro_nenhuma = RuntimeError("Nenhuma proposição incluída pôde ser carregada.")
     executar_transformacao_silver()
     erro_senado = None
     if any(id_proc in existentes_sf for id_proc in ausentes_sf):
@@ -72,8 +75,14 @@ def executar_pipeline_inclusao():
     except DimDeputadoIncompleta as exc:
         erro_deputados = exc  # partido/UF de um autor não pode segurar a inclusão
     carregar_dim_orgao()
+    # se atualizar_api() levantar, os erros guardados não podem sumir
+    for erro in (erro_nenhuma, erro_senado, erro_deputados):
+        if erro:
+            print(f"Erro guardado: {erro!r}")
     atualizar_api()
     print(f"Inclusão concluída: {len(carregados)} proposições processadas, {erros} endpoints com erro; Senado: {erros_sf} processos com erro.")
+    if erro_nenhuma:
+        raise erro_nenhuma
     if erro_senado:
         raise erro_senado
     if erro_deputados:

@@ -118,6 +118,9 @@ ALTER TABLE gestao.inclusao_manual ADD COLUMN IF NOT EXISTS retomado_em TIMESTAM
 -- existente: recria a constraint (idempotente) e remove o CHECK inline antigo (casa = 'CD').
 ALTER TABLE gestao.inclusao_manual DROP CONSTRAINT IF EXISTS inclusao_manual_casa_check;
 ALTER TABLE gestao.inclusao_manual DROP CONSTRAINT IF EXISTS ck_inclusao_manual_casa;
+-- Pedido SF gravado com o default 'CD' sob o CHECK antigo (app novo no ar antes do setup_db): corrige a casa
+-- pelo prefixo da chave antes de a nova constraint validar as linhas existentes.
+UPDATE gestao.inclusao_manual SET casa = 'SF' WHERE chave_entrada LIKE 'SF:%' AND casa <> 'SF';
 ALTER TABLE gestao.inclusao_manual ADD CONSTRAINT ck_inclusao_manual_casa CHECK (casa IN ('CD', 'SF'));
 
 -- Referência editável pelo mantenedor: situações que encerram a tramitação (RN07).
