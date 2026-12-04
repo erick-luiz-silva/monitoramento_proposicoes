@@ -838,6 +838,92 @@ class FuncoesGestaoTests(_ComDados):
         self.assertEqual(self.chamar("gestao.concluir_inclusoes")["concluidas"], 0)
         self.assertErroDominio("inclusao_ja_concluida", "gestao.falhar_inclusao", p["id"], "x", True)
 
+    def test_inclusao_senado_ponta_a_ponta(self):
+        p = self.chamar("gestao.solicitar_inclusao", "PL 2613/2026", "SF:PL 2613/2026", ATOR, "Ana")
+        self.cur.execute("SELECT casa FROM gestao.inclusao_manual WHERE id = %s", (p["id"],))
+        self.assertEqual(self.cur.fetchone()[0], "SF")
+        # mesma identificação na Câmara é outro pedido
+        cd = self.chamar("gestao.solicitar_inclusao", "PL 2613/2026", "CD:PL 2613/2026", ATOR, "Ana")
+        self.assertNotEqual(cd["id"], p["id"])
+        self.assertTrue(self.chamar("gestao.reivindicar_inclusao", p["id"])["reivindicado"])
+        self.conn.commit()
+        self.assertErroDominio("id_proposicao_invalido", "gestao.registrar_inclusao_resolvida", p["id"], 900099)      # id CD em pedido SF
+        self.assertErroDominio("id_proposicao_invalido", "gestao.registrar_inclusao_resolvida", p["id"], 2000000001)  # sessão do Plenário
+        r = self.chamar("gestao.registrar_inclusao_resolvida", p["id"], 1009053907)
+        self.assertEqual(r["estado"], "carregando")
+        self.cur.execute("SELECT origem FROM silver.proposicao_acompanhada WHERE id_proposicao = 1009053907")
+        self.assertEqual(self.cur.fetchone()[0], "sistema")
+        # chega ao cache como versão do Senado -> conclui com SIM
+        self.cur.execute("INSERT INTO silver.proposicao (id_proposicao, sigla_tipo, numero, ano, ementa, casa) "
+                         "VALUES (1009053907, 'PL', 2613, 2026, 'Proíbe o abate do jumento', 'SF')")
+        self.atualizar_cache()
+        c = self.chamar("gestao.concluir_inclusoes")
+        self.assertEqual((c["concluidas"], c["marcadas_sim"]), (1, 1))
+        self.assertEqual(self.projeto(1009053907, "relevancia"), "SIM")
+
+    def test_inclusao_camara_recusa_id_do_senado_e_prefixo_invalido(self):
+        p = self.chamar("gestao.solicitar_inclusao", "PL 99/2026", "CD:PL 99/2026", ATOR, "Ana")
+        self.chamar("gestao.reivindicar_inclusao", p["id"])
+        self.conn.commit()
+        self.assertErroDominio("id_proposicao_invalido", "gestao.registrar_inclusao_resolvida", p["id"], 1009053907)
+        self.assertErroDominio("entrada_invalida", "gestao.solicitar_inclusao", "PL 1/2026", "XX:PL 1/2026", ATOR, "Ana")
+        self.assertErroDominio("entrada_invalida", "gestao.solicitar_inclusao", "PL 1/2026", "PL 1/2026", ATOR, "Ana")
+
+    def test_migracao_da_constraint_de_casa_em_banco_existente(self):
+        # simula a produção: tabela com o CHECK inline antigo e um pedido CD dentro; reaplica o schema
+        self.cur.execute("ALTER TABLE gestao.inclusao_manual DROP CONSTRAINT IF EXISTS ck_inclusao_manual_casa")
+        self.cur.execute("ALTER TABLE gestao.inclusao_manual ADD CONSTRAINT inclusao_manual_casa_check CHECK (casa = 'CD')")
+        self.cur.execute("INSERT INTO gestao.inclusao_manual (entrada, chave_entrada, estado, erro) "
+                         "VALUES ('PL 7/2026', 'CD:PL 7/2026', 'falhou', 'x') RETURNING id")
+        pid = self.cur.fetchone()[0]
+        # pedido SF gravado com o default 'CD' (app novo no ar antes do setup_db); sob o CHECK antigo
+        self.cur.execute("INSERT INTO gestao.inclusao_manual (entrada, chave_entrada, estado, erro) "
+                         "VALUES ('PL 3/2026', 'SF:PL 3/2026', 'falhou', 'x') RETURNING id, casa")
+        pid_sf, casa_antes = self.cur.fetchone()
+        self.assertEqual(casa_antes, "CD")
+        from setup_db import aplicar_schemas
+        aplicar_schemas(self.cur)
+        self.cur.execute("SELECT casa FROM gestao.inclusao_manual WHERE id = %s", (pid_sf,))
+        self.assertEqual(self.cur.fetchone()[0], "SF")
+        self.cur.execute("SELECT conname FROM pg_constraint WHERE conrelid = 'gestao.inclusao_manual'::regclass "
+                         "AND pg_get_constraintdef(oid) LIKE '%casa%'")
+        self.assertEqual([r[0] for r in self.cur.fetchall()], ["ck_inclusao_manual_casa"])
+        self.chamar("gestao.solicitar_inclusao", "PL 1/2026", "SF:PL 1/2026", ATOR, "Ana")       # aceito
+        ret = self.chamar("gestao.solicitar_inclusao", "PL 7/2026", "CD:PL 7/2026", ATOR, "Ana")  # retomado, continua CD
+        self.assertEqual((ret["id"], ret["retomado"]), (pid, True))
+        self.cur.execute("SELECT casa FROM gestao.inclusao_manual WHERE id = %s", (pid,))
+        self.assertEqual(self.cur.fetchone()[0], "CD")
+
+    def test_inclusao_senado_ja_monitorada_conclui_na_hora(self):
+        # 1990000005: versão SF da fixture sintética, já no cache
+        p = self.chamar("gestao.solicitar_inclusao", "PL 5/2026", "SF:PL 5/2026", ATOR, "Ana")
+        self.chamar("gestao.reivindicar_inclusao", p["id"])
+        r = self.chamar("gestao.registrar_inclusao_resolvida", p["id"], 1990000005)
+        self.assertEqual((r["estado"], r["ja_monitorada"]), ("concluida", True))
+        self.assertEqual(self.contar("SELECT count(*) FROM silver.proposicao_acompanhada "
+                                     "WHERE id_proposicao = 1990000005 AND origem = 'sistema'"), 0)
+
+    def test_nova_tentativa_apos_expirar_nao_vira_ja_monitorada(self):
+        # pedido resolvido (carregando, ja_monitorada=false) expira; a carga diária põe o id no cache;
+        # a nova tentativa resolve o MESMO id e segue para carregando (não "já monitorada")
+        p = self.chamar("gestao.solicitar_inclusao", "PL 99/2026", "CD:PL 99/2026", ATOR, "Ana")
+        self.assertTrue(self.chamar("gestao.reivindicar_inclusao", p["id"])["reivindicado"])
+        r = self.chamar("gestao.registrar_inclusao_resolvida", p["id"], 900099)
+        self.assertEqual((r["estado"], r["ja_monitorada"]), ("carregando", False))
+        self.cur.execute("UPDATE gestao.inclusao_manual SET atualizado_em = now() - interval '61 minutes' WHERE id = %s",
+                         (p["id"],))
+        c = self.chamar("gestao.concluir_inclusoes")
+        self.assertEqual(c["expiradas"], 1)
+        self.cur.execute("INSERT INTO silver.proposicao (id_proposicao, sigla_tipo, numero, ano, ementa) "
+                         "VALUES (900099, 'PL', 99, 2026, 'Tema sem palavra-chave')")
+        self.atualizar_cache()
+        self.assertTrue(self.chamar("gestao.tentar_inclusao_agora", p["id"], ATOR, "Ana")["alterado"])
+        self.assertTrue(self.chamar("gestao.reivindicar_inclusao", p["id"])["reivindicado"])
+        r = self.chamar("gestao.registrar_inclusao_resolvida", p["id"], 900099)
+        self.assertEqual((r["estado"], r["ja_monitorada"]), ("carregando", False))
+        c = self.chamar("gestao.concluir_inclusoes")
+        self.assertEqual((c["concluidas"], c["marcadas_sim"]), (1, 1))
+
     def test_inclusao_de_ja_monitorada_nao_reativa_nada(self):
         # RF08: marcada NÃO, na fila de avaliação, ou só associada em gestao (fora do cache)
         self.decidir(uuid_teste(33), [900033], "NAO")

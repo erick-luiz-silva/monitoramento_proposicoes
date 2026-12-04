@@ -597,6 +597,8 @@ FROM carga c CROSS JOIN esperado e;
 --   proposicao_nao_encontrada, projeto_a_conferir, conflito_revisao, prioridade_exige_sim,
 --   confirmar_retirada_prioridade, desfazer_recusado, entrada_invalida, inclusao_nao_encontrada,
 --   id_proposicao_invalido, estado_invalido, inclusao_duplicada, inclusao_ja_concluida.
+--   (solicitar_inclusao: entrada_invalida também para chave sem prefixo 'CD:'/'SF:'; a casa do pedido
+--   sai do prefixo e define a faixa de id aceita em registrar_inclusao_resolvida.)
 -- =============================================================================================
 
 -- ---------------------------------------------------------------------------------------------
@@ -925,7 +927,8 @@ $$;
 
 -- ---------------------------------------------------------------------------------------------
 -- gestao.solicitar_inclusao — grava um pedido de inclusão (RF08). p_chave_entrada é a entrada
--- normalizada pela aplicação (casa + identificação). Deduplica pela chave: pedido em 'falhou' é
+-- normalizada pela aplicação, com prefixo de casa ('CD:' ou 'SF:'); a casa do pedido é derivada
+-- do prefixo (outro prefixo ou ausência: 'entrada_invalida'). Deduplica pela chave: pedido em 'falhou' é
 -- retomado (volta a 'solicitada', sem criar outro); em outro estado, devolve o existente.
 -- Não decide nada sobre a proposição: onde ela está é lido em contrato.vw_projeto/vw_versao.
 -- Retorna jsonb {id, estado, existente, retomado, id_proposicao}.
@@ -942,6 +945,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_id bigint;
+    v_casa text;
     v_pedido gestao.inclusao_manual%ROWTYPE;
 BEGIN
     IF p_ator_id IS NULL OR coalesce(btrim(p_ator_nome), '') = '' THEN
@@ -950,9 +954,13 @@ BEGIN
     IF coalesce(btrim(p_entrada), '') = '' OR coalesce(btrim(p_chave_entrada), '') = '' THEN
         RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'entrada_invalida';
     END IF;
+    v_casa := substring(p_chave_entrada from '^(CD|SF):');
+    IF v_casa IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'entrada_invalida';
+    END IF;
 
-    INSERT INTO gestao.inclusao_manual (entrada, chave_entrada, solicitante_id, solicitante_nome)
-    VALUES (p_entrada, p_chave_entrada, p_ator_id, p_ator_nome)
+    INSERT INTO gestao.inclusao_manual (entrada, chave_entrada, casa, solicitante_id, solicitante_nome)
+    VALUES (p_entrada, p_chave_entrada, v_casa, p_ator_id, p_ator_nome)
     ON CONFLICT (chave_entrada) DO NOTHING
     RETURNING id INTO v_id;
     IF v_id IS NOT NULL THEN
@@ -1127,7 +1135,7 @@ BEGIN
 END
 $$;
 
--- gestao.registrar_inclusao_resolvida — o n8n resolveu o id da Câmara: o pedido passa a
+-- gestao.registrar_inclusao_resolvida — o n8n resolveu o id da proposição (Câmara ou Senado): o pedido passa a
 -- 'carregando' e a proposição entra em silver.proposicao_acompanhada com origem 'sistema'
 -- (retenção de coleta; ON CONFLICT DO NOTHING). Depois disso o n8n dispara modo=inclusao.
 -- Proposição JÁ monitorada (no api_cache ou já associada em gestao) não é reativada (RF08): o
@@ -1148,13 +1156,16 @@ DECLARE
     v_outro bigint;
     v_inseridas int;
 BEGIN
-    -- Só Câmara nesta entrega (RF08): ids do Senado são >= 1e9.
-    IF p_id_proposicao IS NULL OR p_id_proposicao <= 0 OR p_id_proposicao >= 1000000000 THEN
-        RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'id_proposicao_invalido';
-    END IF;
     SELECT * INTO v_pedido FROM gestao.inclusao_manual WHERE id = p_id FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'inclusao_nao_encontrada';
+    END IF;
+    -- Faixa de ids pela casa do pedido: Câmara 0 < id < 1e9; Senado 1e9 < id < 2e9 (2e9+ são
+    -- sessões do Plenário, que não são proposição).
+    IF p_id_proposicao IS NULL
+       OR NOT ((v_pedido.casa = 'CD' AND p_id_proposicao > 0 AND p_id_proposicao < 1000000000)
+            OR (v_pedido.casa = 'SF' AND p_id_proposicao > 1000000000 AND p_id_proposicao < 2000000000)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'id_proposicao_invalido';
     END IF;
     IF v_pedido.estado IN ('carregando', 'concluida') AND v_pedido.id_proposicao = p_id_proposicao THEN
         RETURN jsonb_build_object('id', p_id, 'estado', v_pedido.estado, 'id_proposicao', p_id_proposicao,
@@ -1170,8 +1181,11 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'inclusao_duplicada', DETAIL = v_outro::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM api_cache.vw_monitoramento WHERE id_proposicao = p_id_proposicao)
-       OR EXISTS (SELECT 1 FROM gestao.projeto_proposicao WHERE id_proposicao = p_id_proposicao) THEN
+    -- Nova tentativa do próprio pedido (já gravou a acompanhada antes de expirar): o id estar agora
+    -- no cache não o torna "já monitorado"; segue para 'carregando' e conclui com SIM.
+    IF NOT (v_pedido.id_proposicao = p_id_proposicao AND v_pedido.ja_monitorada IS FALSE)
+       AND (EXISTS (SELECT 1 FROM api_cache.vw_monitoramento WHERE id_proposicao = p_id_proposicao)
+            OR EXISTS (SELECT 1 FROM gestao.projeto_proposicao WHERE id_proposicao = p_id_proposicao)) THEN
         UPDATE gestao.inclusao_manual
         SET id_proposicao = p_id_proposicao, estado = 'concluida', ja_monitorada = true, etapa = NULL,
             proxima_tentativa_em = NULL, erro = NULL, atualizado_em = now()
