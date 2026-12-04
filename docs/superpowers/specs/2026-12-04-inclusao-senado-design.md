@@ -56,7 +56,7 @@ Identificação ou link oficial
 [ PL 1234/2025                         ] [Incluir]
 ```
 
-- Seletor de duas opções, obrigatório. Padrão: Câmara (a maioria dos pedidos), decisão minha — o rótulo e o placeholder mudam com a casa ("link da Câmara" / "link do Senado").
+- Seletor de duas opções, obrigatório. Padrão: Câmara (a maioria dos pedidos), decisão minha. Rótulo fixo "Identificação ou link oficial" (simplificado na revisão do plano).
 - A lista de pedidos mostra a casa de cada pedido (coluna ou selo "Câmara"/"Senado").
 
 **Normalização** (`lib/legislativo/identificacao.ts`): `normalizarIdentificacao(entrada, casa)`.
@@ -90,7 +90,7 @@ Identificação ou link oficial
 
 - Depois de "Pedido Reivindicado?", um IF pela casa (`r.casa` ou prefixo da `chave_entrada`): CD segue o caminho atual sem mudança; SF vai para:
   - **Buscar no Senado** (HTTP, `neverError`, timeout 30 s): `SF:ID:<id>` → `/processo/<id>`; `SF:MATERIA:<cod>` → `/processo?codigoMateria=<cod>`; `SF:<SIGLA> <n>/<ano>` → `/processo?numero=<n>&ano=<ano>` (traz todos os tipos; o tipo é filtrado no código, como na Câmara).
-  - **Classificar Resposta do Senado** (Code): um resultado com a sigla → `id_proposicao = 1e9 + id`; mais de um → falha permanente "Mais de uma proposição encontrada no Senado"; nenhum com a sigla mas outros tipos com o número → "Não existe X n/ano no Senado. Com esse número existem: …"; lista vazia/404 → "Não encontrada no Senado. Confira o número (ex.: PL 1234/2025)."; 5xx/429/rede → "Senado indisponível. Nova tentativa automática." (temporária).
+  - **Classificar Resposta do Senado** (Code): ignora substitutivos e emendas (a silver do Senado os descarta) e compara a identificação por igualdade; um resultado → `id_proposicao = 1e9 + id`; mais de um → falha permanente "Mais de uma proposição encontrada no Senado"; nenhum com a sigla mas outros tipos com o número → "Não existe X n/ano no Senado. Com esse número existem: …"; lista vazia/404 → "Não encontrada no Senado. Confira o número (ex.: PL 1234/2025)."; 5xx/429/rede → "Senado indisponível. Nova tentativa automática." (temporária).
   - Converge no "Encontrada?" existente (os nós seguintes passam a ler do nó de classificação da casa certa — p.ex. um nó "Resultado da Busca" comum que os dois ramos alimentam).
 - Disparo `modo=inclusao`, fila do GitHub e conclusão: sem mudança.
 - Grupo de nós "Localizar na Câmara" vira "Localizar na casa", e a descrição/notas do workflow passam a citar o Senado.
