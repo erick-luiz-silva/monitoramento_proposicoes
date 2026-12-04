@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS gestao.inclusao_manual (
     id                    BIGSERIAL PRIMARY KEY,
     entrada               TEXT NOT NULL,
     chave_entrada         TEXT NOT NULL UNIQUE,   -- entrada normalizada (sem acento, caixa, espaços)
-    casa                  TEXT NOT NULL DEFAULT 'CD' CHECK (casa = 'CD'),
+    casa                  TEXT NOT NULL DEFAULT 'CD',
     id_proposicao         BIGINT UNIQUE,
     estado                TEXT NOT NULL DEFAULT 'solicitada'
                           CHECK (estado IN ('solicitada', 'localizando', 'carregando', 'concluida', 'falhou')),
@@ -114,6 +114,11 @@ ALTER TABLE gestao.inclusao_manual ADD COLUMN IF NOT EXISTS ja_monitorada BOOLEA
 ALTER TABLE gestao.inclusao_manual ADD COLUMN IF NOT EXISTS retomado_por_id UUID;
 ALTER TABLE gestao.inclusao_manual ADD COLUMN IF NOT EXISTS retomado_por_nome TEXT;
 ALTER TABLE gestao.inclusao_manual ADD COLUMN IF NOT EXISTS retomado_em TIMESTAMPTZ;
+-- A casa vem do prefixo da chave ('CD:' ou 'SF:'). CREATE TABLE IF NOT EXISTS não altera tabela
+-- existente: recria a constraint (idempotente) e remove o CHECK inline antigo (casa = 'CD').
+ALTER TABLE gestao.inclusao_manual DROP CONSTRAINT IF EXISTS inclusao_manual_casa_check;
+ALTER TABLE gestao.inclusao_manual DROP CONSTRAINT IF EXISTS ck_inclusao_manual_casa;
+ALTER TABLE gestao.inclusao_manual ADD CONSTRAINT ck_inclusao_manual_casa CHECK (casa IN ('CD', 'SF'));
 
 -- Referência editável pelo mantenedor: situações que encerram a tramitação (RN07).
 -- Câmara casa por cod_situacao; Senado casa por texto (a silver grava cod_situacao NULL).
