@@ -110,19 +110,68 @@ class CamaraIgnoraSenadoTests(unittest.TestCase):
         for sql in (load_dim_deputado._SQL_RELATORES, load_dim_deputado._SQL_IDS_DEPUTADOS):
             self.assertIn("id_evento < 1000000000", sql)
 
-    def test_inclusao_nao_manda_id_do_senado_para_a_camara(self):
-        # Mesmo que a lista de acompanhadas traga um id do Senado, a carga da Câmara não o recebe.
+    def _inclusao(self, cd_ausente=True, sf_existentes=(set(), {9053907}), sf_resultado="ok", transformar=None, cd_existentes=None):
+        """Roda a inclusão com tudo mockado; devolve os mocks."""
+        cd_existentes = cd_existentes or ([set(), {2229763}] if cd_ausente else [{2229763}, {2229763}])
+        m = {}
         with patch.object(pipeline_inclusao, "get_connection"), patch.object(
             pipeline_inclusao, "carregar_ids_acompanhadas", return_value=[2229763, 1008152618]
-        ), patch.object(
-            pipeline_inclusao, "carregar_ids_existentes", side_effect=[set(), {2229763}]
-        ), patch.object(
+        ), patch.object(pipeline_inclusao, "carregar_ids_existentes", side_effect=cd_existentes), patch.object(
             pipeline_inclusao, "carregar_ids", return_value=([2229763], 0)
-        ) as carregar, patch.object(pipeline_inclusao, "executar_transformacao_silver"), patch.object(
-            pipeline_inclusao, "carregar_dim_deputado"
-        ), patch.object(pipeline_inclusao, "carregar_dim_orgao"), patch.object(pipeline_inclusao, "atualizar_api"):
-            pipeline_inclusao.executar_pipeline_inclusao()
-        self.assertEqual(carregar.call_args.args[0], [2229763])
+        ) as m["carregar_ids"], patch.object(
+            pipeline_inclusao, "carregar_acompanhadas_sf", return_value=[9053907]
+        ), patch.object(
+            pipeline_inclusao, "ids_existentes_sf", side_effect=list(sf_existentes)
+        ), patch.object(
+            pipeline_inclusao, "carregar_processo", return_value=sf_resultado
+        ) as m["processo"], patch.object(
+            pipeline_inclusao, "transformar_com_unicidade", side_effect=transformar
+        ) as m["transformar"], patch.object(
+            pipeline_inclusao, "executar_transformacao_silver"
+        ), patch.object(pipeline_inclusao, "carregar_dim_deputado"), patch.object(
+            pipeline_inclusao, "carregar_dim_orgao"
+        ), patch.object(pipeline_inclusao, "atualizar_api") as m["api"]:
+            self.erro = None
+            try:
+                pipeline_inclusao.executar_pipeline_inclusao()
+            except Exception as exc:
+                self.erro = exc
+        return m
+
+    def test_inclusao_nao_manda_id_do_senado_para_a_camara(self):
+        # Mesmo que a lista de acompanhadas traga um id do Senado, a carga da Câmara não o recebe.
+        m = self._inclusao()
+        self.assertIsNone(self.erro)
+        self.assertEqual(m["carregar_ids"].call_args.args[0], [2229763])
+
+    def test_inclusao_carrega_senado_ausente_so_no_carregador_do_senado(self):
+        m = self._inclusao()
+        self.assertIsNone(self.erro)
+        self.assertEqual(m["processo"].call_args.args[1], 9053907)  # id nativo
+        self.assertEqual(m["carregar_ids"].call_args.args[0], [2229763])
+        m["transformar"].assert_called_once()
+        m["api"].assert_called_once()
+
+    def test_inclusao_sem_senado_ausente_nao_transforma_senado(self):
+        m = self._inclusao(sf_existentes=({9053907},))
+        self.assertIsNone(self.erro)
+        m["processo"].assert_not_called()
+        m["transformar"].assert_not_called()
+
+    def test_falha_do_senado_nao_impede_camara_e_levanta_no_fim(self):
+        m = self._inclusao(transformar=RuntimeError("ids do Senado duplicados"))
+        m["api"].assert_called_once()
+        self.assertIsInstance(self.erro, RuntimeError)
+        self.assertIn("duplicados", str(self.erro))
+
+    def test_nenhuma_ausente_carregada_nas_duas_casas_levanta(self):
+        self._inclusao(sf_existentes=(set(), set()), sf_resultado="erro: 503", cd_existentes=[set(), set()])
+        self.assertEqual(str(self.erro), "Nenhuma proposição incluída pôde ser carregada.")
+        # só uma das casas carregou: não levanta
+        self._inclusao(sf_existentes=(set(), set()), sf_resultado="erro: 503")
+        self.assertIsNone(self.erro)
+        self._inclusao(cd_existentes=[set(), set()])
+        self.assertIsNone(self.erro)
 
 
 class GoldSenadoSqlTests(unittest.TestCase):
