@@ -372,9 +372,28 @@ FROM contrato.vw_versao v
 JOIN contrato.vw_projeto p ON p.chave_agrupamento = v.chave_agrupamento
 LEFT JOIN api_cache.vw_ultima_tramitacao ut ON ut.id_proposicao = v.id_proposicao;
 
+-- contrato.vw_snapshot_carteira — fotos diárias. chave_agrupamento é a gravada no dia; chave_atual
+-- é a do mesmo projeto HOJE (para juntar fotos de dias diferentes e com vw_projeto): o UUID
+-- gravado segue substituido_por até o fim (como vw_associacao); a chave 'k' || chave_projeto de
+-- quem ainda não tinha UUID vira a chave_agrupamento de hoje da versão chave_projeto em vw_versao
+-- (ganhou UUID ou mudou de grupo). Sem resolução (versão fora do cache, ciclo), fica a gravada.
 CREATE VIEW contrato.vw_snapshot_carteira AS
-SELECT dia, chave_agrupamento, uuid_projeto, em_carteira, motivo_historico, gravado_em
-FROM gestao.snapshot_carteira;
+WITH RECURSIVE cadeia AS (
+    SELECT uuid AS uuid_origem, uuid AS uuid_atual, substituido_por, 0 AS saltos
+    FROM gestao.projeto
+    UNION ALL
+    SELECT c.uuid_origem, p.uuid, p.substituido_por, c.saltos + 1
+    FROM cadeia c
+    JOIN gestao.projeto p ON p.uuid = c.substituido_por
+    WHERE c.saltos < 20
+)
+SELECT s.dia, s.chave_agrupamento, s.uuid_projeto, s.em_carteira, s.motivo_historico, s.gravado_em,
+       coalesce(c.uuid_atual::text, v.chave_agrupamento, s.chave_agrupamento) AS chave_atual
+FROM gestao.snapshot_carteira s
+LEFT JOIN cadeia c ON c.uuid_origem = s.uuid_projeto AND c.substituido_por IS NULL
+LEFT JOIN contrato.vw_versao v ON s.uuid_projeto IS NULL
+    AND v.id_proposicao = CASE WHEN s.chave_agrupamento ~ '^k[0-9]+$'
+                               THEN substr(s.chave_agrupamento, 2)::bigint END;
 
 -- Substitui a foto inteira do dia em uma transação: projetos que sumiram ou mudaram
 -- de agrupamento não deixam linhas antigas. Inclui acompanhadas sem UUID e o histórico.

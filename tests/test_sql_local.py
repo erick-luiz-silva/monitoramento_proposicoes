@@ -638,6 +638,45 @@ class SnapshotCarteiraTests(_ComDados):
         self.assertEqual([r[0] for r in self.foto()].count(uuid_teste(12)), 1)
         self.assertEqual(self.contar("SELECT count(*) FROM gestao.snapshot_carteira WHERE chave_agrupamento = 'antigo'"), 1)
 
+    def envelhecer_foto(self):
+        """A foto de hoje passa a ser a de ontem (cenário de fotos de dias diferentes)."""
+        self.cur.execute("UPDATE gestao.snapshot_carteira SET dia = dia - 1 "
+                         "WHERE dia = (now() AT TIME ZONE 'America/Sao_Paulo')::date")
+
+    def chaves_atuais(self, gravada):
+        self.cur.execute("SELECT DISTINCT chave_atual FROM contrato.vw_snapshot_carteira "
+                         "WHERE chave_agrupamento = %s", (gravada,))
+        return [r[0] for r in self.cur.fetchall()]
+
+    def test_chave_atual_de_hoje_e_a_chave_gravada(self):
+        self.decidir(uuid_teste(2), [900002], "SIM")
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.assertEqual(self.contar("""SELECT count(*) FROM contrato.vw_snapshot_carteira
+            WHERE chave_atual IS DISTINCT FROM chave_agrupamento"""), 0)
+
+    def test_chave_atual_segue_o_projeto_que_ganhou_uuid_depois_da_foto(self):
+        # Acompanhada sem UUID entra na foto como 'k900032' e só depois ganha UUID.
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.envelhecer_foto()
+        self.decidir(uuid_teste(40), [900032], "SIM")
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.assertEqual(self.projeto(900032, "chave_agrupamento"), uuid_teste(40))
+        self.assertEqual(self.chaves_atuais("k900032"), [uuid_teste(40)])
+        self.assertEqual(self.chaves_atuais(uuid_teste(40)), [uuid_teste(40)])
+
+    def test_chave_atual_segue_o_uuid_que_substituiu_o_gravado(self):
+        self.decidir(uuid_teste(11), [900011], "SIM")
+        self.decidir(uuid_teste(12), [900012], "SIM")
+        self.cur.execute("""INSERT INTO gestao.snapshot_carteira (dia, chave_agrupamento, em_carteira)
+            VALUES ((now() AT TIME ZONE 'America/Sao_Paulo')::date - 9, 'antigo', false)""")
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.envelhecer_foto()
+        self.cur.execute("UPDATE gestao.projeto SET substituido_por = %s WHERE uuid = %s", (uuid_teste(12), uuid_teste(11)))
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.assertEqual(self.chaves_atuais(uuid_teste(11)), [uuid_teste(12)])
+        # Chave sem UUID que não é de nenhuma versão conhecida fica como foi gravada.
+        self.assertEqual(self.chaves_atuais("antigo"), ["antigo"])
+
     def test_dois_setups_preservam_tabela_foto_e_funcao(self):
         from setup_db import aplicar_schemas
 
@@ -1366,6 +1405,18 @@ class BaseAnalisadaTests(_ComDados):
         self.cur.execute("SELECT qtd_proposicoes FROM contrato.vw_base_analisada "
                          "WHERE casa = 'CD' AND dia_primeira_captura = '2026-11-06'")
         self.assertEqual(self.cur.fetchall(), [(1,)])
+
+    def test_dia_da_primeira_captura_e_o_de_brasilia(self):
+        # data_extracao é UTC (DEFAULT now() em sessão UTC): 02:00 UTC de 06/11 ainda é 05/11 em
+        # Brasília (não é nova); 03:00 UTC já é 06/11 (nova).
+        self.cur.execute("SET TIME ZONE 'UTC'")
+        self.capturar_camara(900001, "2026-11-06 02:00")
+        self.capturar_camara(900002, "2026-11-06 03:00")
+        self.atualizar_cache()
+        self.cur.execute("SELECT dia_primeira_captura::text, qtd_proposicoes FROM contrato.vw_base_analisada "
+                         "WHERE casa = 'CD' AND dia_primeira_captura IS NOT NULL ORDER BY 1")
+        self.assertEqual(self.cur.fetchall(), [("2026-11-05", 1), ("2026-11-06", 1)])
+        self.assertEqual(self.base()["CD"][1], 1)
 
     def test_atualizada_pelo_refresh_do_cache(self):
         import load_api
