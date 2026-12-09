@@ -545,6 +545,18 @@ SELECT casa, dia_primeira_captura, qtd_proposicoes::int AS qtd_proposicoes
 FROM api_cache.vw_base_analisada;
 
 -- ---------------------------------------------------------------------------------------------
+-- contrato.vw_tema_versao — Retrato da base (aba Indicadores): temas oficiais de cada versão
+-- monitorada (a mesma população de contrato.vw_versao), por casa. Câmara e Senado vêm da mesma
+-- silver.proposicao_tema; o nome do tema do Senado fica completo, com os níveis separados por
+-- " / " (a tela mostra só o último). cod_tema do Senado tem 8 dígitos e não colide com o da Câmara.
+-- chave_agrupamento é a do projeto da versão: o app conta projetos distintos por tema.
+-- ---------------------------------------------------------------------------------------------
+CREATE VIEW contrato.vw_tema_versao AS
+SELECT v.id_proposicao, v.casa, v.chave_agrupamento, t.cod_tema, t.tema
+FROM silver.proposicao_tema t
+JOIN contrato.vw_versao v ON v.id_proposicao = t.id_proposicao;
+
+-- ---------------------------------------------------------------------------------------------
 -- contrato.vw_frescor — uma linha: últimas cargas bem-sucedidas (horário de Brasília) e falhas
 -- (RF10). executado_em é gravado em UTC (sessão UTC).
 --   falha_diaria / falha_senado: sem 'incremental' / 'incremental_senado' hoje depois das 09:00

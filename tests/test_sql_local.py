@@ -1384,5 +1384,48 @@ class BaseAnalisadaTests(_ComDados):
             self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), papel)
 
 
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL não definida")
+class TemasVersaoTests(_ComDados):
+    """Retrato da base: contrato.vw_tema_versao (tema oficial de cada versão monitorada, por casa)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cur.execute("""INSERT INTO silver.proposicao (id_proposicao, casa, sigla_tipo, numero, ano, ementa)
+            VALUES (900099, 'CD', 'PL', 99, 2020, 'Dispõe sobre outro assunto')""")  # sem keyword: fora do cache
+        self.cur.execute("""INSERT INTO silver.proposicao_tema (id_proposicao, cod_tema, tema) VALUES
+            (900001, 64, 'Agricultura, Pecuária, Pesca e Extrativismo'),
+            (900001, 48, 'Meio Ambiente e Desenvolvimento Sustentável'),
+            (900021, 64, 'Agricultura, Pecuária, Pesca e Extrativismo'),
+            (1990000021, 33805062, 'Economia e Desenvolvimento / Agropecuária e Abastecimento'),
+            (900099, 64, 'Agricultura, Pecuária, Pesca e Extrativismo')""")
+        self.atualizar_cache()
+
+    def temas(self):
+        self.cur.execute("SELECT id_proposicao, casa, cod_tema, tema FROM contrato.vw_tema_versao ORDER BY 1, 3")
+        return self.cur.fetchall()
+
+    def test_uma_linha_por_versao_e_tema_com_casa_e_nome_completo(self):
+        self.assertEqual(self.temas(), [
+            (900001, "CD", 48, "Meio Ambiente e Desenvolvimento Sustentável"),
+            (900001, "CD", 64, "Agricultura, Pecuária, Pesca e Extrativismo"),
+            (900021, "CD", 64, "Agricultura, Pecuária, Pesca e Extrativismo"),
+            (1990000021, "SF", 33805062, "Economia e Desenvolvimento / Agropecuária e Abastecimento"),
+        ])
+
+    def test_versao_fora_do_monitoramento_nao_aparece(self):
+        self.assertNotIn(900099, [linha[0] for linha in self.temas()])
+
+    def test_traz_a_chave_do_projeto_para_juntar_as_versoes(self):
+        self.cur.execute("""SELECT count(DISTINCT t.chave_agrupamento) FROM contrato.vw_tema_versao t
+            WHERE t.id_proposicao IN (900021, 1990000021)""")
+        self.assertEqual(self.cur.fetchone()[0], 1)  # CD e SF do PL 21 são o mesmo projeto
+
+    def test_app_le_e_anon_nao_le(self):
+        visao = "contrato.vw_tema_versao"
+        self.assertTrue(self.contar("SELECT has_table_privilege('legislativo_app', %s, 'SELECT')", visao))
+        for papel in ("anon", "authenticated"):
+            self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), papel)
+
+
 if __name__ == "__main__":
     unittest.main()
