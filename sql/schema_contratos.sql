@@ -535,6 +535,16 @@ WHERE h.diferencas ? 'relevancia'
           AND d.revisao = h.revisao + 1));
 
 -- ---------------------------------------------------------------------------------------------
+-- contrato.vw_base_analisada — Retrato da base (aba Indicadores): proposições capturadas por casa
+-- e dia de Brasília da primeira captura no bronze (NULL sem registro). Lê a cópia materializada
+-- (api_cache, atualizada por load_api no fim de cada carga) para não varrer o bronze a cada leitura.
+-- O total da casa é a soma; "novas desde o lançamento" filtram dia_primeira_captura no app.
+-- ---------------------------------------------------------------------------------------------
+CREATE VIEW contrato.vw_base_analisada AS
+SELECT casa, dia_primeira_captura, qtd_proposicoes::int AS qtd_proposicoes
+FROM api_cache.vw_base_analisada;
+
+-- ---------------------------------------------------------------------------------------------
 -- contrato.vw_frescor — uma linha: últimas cargas bem-sucedidas (horário de Brasília) e falhas
 -- (RF10). executado_em é gravado em UTC (sessão UTC).
 --   falha_diaria / falha_senado: sem 'incremental' / 'incremental_senado' hoje depois das 09:00

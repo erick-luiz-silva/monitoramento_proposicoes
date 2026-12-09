@@ -1322,5 +1322,67 @@ class IndicadoresContratoTests(_ComDados):
                 self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), (papel, visao))
 
 
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL não definida")
+class BaseAnalisadaTests(_ComDados):
+    """Retrato da base: contrato.vw_base_analisada (proposições por casa e dia da primeira captura)."""
+
+    LANCAMENTO = "2026-11-06"
+
+    def capturar_camara(self, id_proposicao, *instantes):
+        for instante in instantes:
+            self.cur.execute("INSERT INTO bronze.proposicoes_json (id_proposicao, payload, data_extracao) "
+                             "VALUES (%s, '{}', %s)", (id_proposicao, instante))
+
+    def capturar_senado(self, id_processo, *instantes):
+        for n, instante in enumerate(instantes):
+            self.cur.execute("INSERT INTO bronze.sf_processo_json (id_processo, hash_payload, payload, data_extracao) "
+                             "VALUES (%s, %s, '{}', %s)", (id_processo, f"h{n}", instante))
+
+    def base(self):
+        self.cur.execute("""SELECT casa, sum(qtd_proposicoes)::int,
+                   coalesce(sum(qtd_proposicoes) FILTER (WHERE dia_primeira_captura >= %s), 0)::int
+            FROM contrato.vw_base_analisada GROUP BY casa ORDER BY casa""", (self.LANCAMENTO,))
+        return {casa: (total, novas) for casa, total, novas in self.cur.fetchall()}
+
+    def test_total_por_casa_e_novas_pela_primeira_captura(self):
+        # Capturada antes do lançamento e de novo depois: não é nova.
+        self.capturar_camara(900001, "2026-10-01 08:00", "2026-11-20 08:00")
+        # Primeira captura no dia do lançamento e depois: nova.
+        self.capturar_camara(900002, "2026-11-06 07:30", "2026-11-07 07:30")
+        self.capturar_camara(900003, "2026-11-05 23:59")
+        # Senado: processo 990000021 é a proposição 1990000021 da silver.
+        self.capturar_senado(990000021, "2026-11-10 08:00", "2026-11-12 08:00")
+        self.capturar_senado(990000005, "2026-09-01 08:00", "2026-11-12 08:00")
+        self.atualizar_cache()
+        self.conn.commit()
+
+        self.cur.execute("SELECT casa, count(*)::int FROM silver.proposicao GROUP BY casa")
+        totais = dict(self.cur.fetchall())
+        self.assertEqual(self.base(), {"CD": (totais["CD"], 1), "SF": (totais["SF"], 1)})
+
+    def test_dia_da_primeira_captura_por_proposicao(self):
+        self.capturar_camara(900002, "2026-11-07 07:30", "2026-11-06 07:30")
+        self.atualizar_cache()
+        self.cur.execute("SELECT qtd_proposicoes FROM contrato.vw_base_analisada "
+                         "WHERE casa = 'CD' AND dia_primeira_captura = '2026-11-06'")
+        self.assertEqual(self.cur.fetchall(), [(1,)])
+
+    def test_atualizada_pelo_refresh_do_cache(self):
+        import load_api
+
+        self.assertIn("vw_base_analisada", load_api.MATERIALIZADAS)
+        antes = self.base()["CD"]
+        self.capturar_camara(900004, "2026-12-01 08:00")
+        self.assertEqual(self.base()["CD"], antes)  # materializada: só muda no refresh
+        self.atualizar_cache()
+        self.assertEqual(self.base()["CD"], (antes[0], antes[1] + 1))
+
+    def test_app_le_e_anon_nao_le(self):
+        visao = "contrato.vw_base_analisada"
+        self.assertTrue(self.contar("SELECT has_table_privilege('legislativo_app', %s, 'SELECT')", visao))
+        for papel in ("anon", "authenticated"):
+            self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), papel)
+
+
 if __name__ == "__main__":
     unittest.main()

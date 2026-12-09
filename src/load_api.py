@@ -17,6 +17,8 @@ MATERIALIZADAS = (
     "vw_ultima_tramitacao",
     "vw_pautas_monitoradas",
     "vw_audiencias_de_interesse",
+    # Retrato da base (/legislativo): lê silver e bronze, independe das demais.
+    "vw_base_analisada",
 )
 
 # Sinal de frescor do cache (RF10, contrato.vw_frescor e api.vw_ultima_carga): gravado na
