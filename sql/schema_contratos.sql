@@ -372,12 +372,18 @@ FROM contrato.vw_versao v
 JOIN contrato.vw_projeto p ON p.chave_agrupamento = v.chave_agrupamento
 LEFT JOIN api_cache.vw_ultima_tramitacao ut ON ut.id_proposicao = v.id_proposicao;
 
--- contrato.vw_snapshot_carteira — fotos diárias. chave_agrupamento é a gravada no dia; chave_atual
--- é a do mesmo projeto HOJE (para juntar fotos de dias diferentes e com vw_projeto): o UUID
--- gravado segue substituido_por até o fim (como vw_associacao); a chave 'k' || chave_projeto de
--- quem ainda não tinha UUID vira a chave_agrupamento de hoje da versão chave_projeto em vw_versao
--- (ganhou UUID ou mudou de grupo). Sem resolução (versão fora do cache, ciclo), fica a gravada.
 CREATE VIEW contrato.vw_snapshot_carteira AS
+SELECT dia, chave_agrupamento, uuid_projeto, em_carteira, motivo_historico, gravado_em
+FROM gestao.snapshot_carteira;
+
+-- contrato.vw_snapshot_chave_atual — identidade de HOJE de cada chave gravada nas fotos: uma linha
+-- por chave_agrupamento de gestao.snapshot_carteira. Junte fotos de dias diferentes (e com
+-- vw_projeto) por chave_atual. O UUID gravado segue substituido_por até o fim (como
+-- vw_associacao); a chave 'k' || chave_projeto de quem ainda não tinha UUID vira a
+-- chave_agrupamento de hoje da versão chave_projeto em vw_versao (ganhou UUID ou mudou de grupo).
+-- Sem resolução (versão fora do cache, ciclo), chave_atual = a gravada. Visão à parte (e não
+-- coluna de vw_snapshot_carteira) para não pesar nas consultas que só leem as fotos.
+CREATE VIEW contrato.vw_snapshot_chave_atual AS
 WITH RECURSIVE cadeia AS (
     SELECT uuid AS uuid_origem, uuid AS uuid_atual, substituido_por, 0 AS saltos
     FROM gestao.projeto
@@ -386,10 +392,13 @@ WITH RECURSIVE cadeia AS (
     FROM cadeia c
     JOIN gestao.projeto p ON p.uuid = c.substituido_por
     WHERE c.saltos < 20
+),
+gravada AS (
+    SELECT DISTINCT chave_agrupamento, uuid_projeto FROM gestao.snapshot_carteira
 )
-SELECT s.dia, s.chave_agrupamento, s.uuid_projeto, s.em_carteira, s.motivo_historico, s.gravado_em,
+SELECT s.chave_agrupamento,
        coalesce(c.uuid_atual::text, v.chave_agrupamento, s.chave_agrupamento) AS chave_atual
-FROM gestao.snapshot_carteira s
+FROM gravada s
 LEFT JOIN cadeia c ON c.uuid_origem = s.uuid_projeto AND c.substituido_por IS NULL
 LEFT JOIN contrato.vw_versao v ON s.uuid_projeto IS NULL
     AND v.id_proposicao = CASE WHEN s.chave_agrupamento ~ '^k[0-9]+$'

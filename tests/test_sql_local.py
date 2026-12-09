@@ -644,15 +644,18 @@ class SnapshotCarteiraTests(_ComDados):
                          "WHERE dia = (now() AT TIME ZONE 'America/Sao_Paulo')::date")
 
     def chaves_atuais(self, gravada):
-        self.cur.execute("SELECT DISTINCT chave_atual FROM contrato.vw_snapshot_carteira "
+        self.cur.execute("SELECT chave_atual FROM contrato.vw_snapshot_chave_atual "
                          "WHERE chave_agrupamento = %s", (gravada,))
         return [r[0] for r in self.cur.fetchall()]
 
     def test_chave_atual_de_hoje_e_a_chave_gravada(self):
         self.decidir(uuid_teste(2), [900002], "SIM")
         self.chamar("gestao.gravar_snapshot_carteira")
-        self.assertEqual(self.contar("""SELECT count(*) FROM contrato.vw_snapshot_carteira
+        self.assertEqual(self.contar("""SELECT count(*) FROM contrato.vw_snapshot_carteira s
+            JOIN contrato.vw_snapshot_chave_atual USING (chave_agrupamento)
             WHERE chave_atual IS DISTINCT FROM chave_agrupamento"""), 0)
+        self.assertEqual(self.contar("SELECT count(*) FROM contrato.vw_snapshot_chave_atual"),
+                         self.contar("SELECT count(DISTINCT chave_agrupamento) FROM contrato.vw_snapshot_carteira"))
 
     def test_chave_atual_segue_o_projeto_que_ganhou_uuid_depois_da_foto(self):
         # Acompanhada sem UUID entra na foto como 'k900032' e só depois ganha UUID.
@@ -676,6 +679,12 @@ class SnapshotCarteiraTests(_ComDados):
         self.assertEqual(self.chaves_atuais(uuid_teste(11)), [uuid_teste(12)])
         # Chave sem UUID que não é de nenhuma versão conhecida fica como foi gravada.
         self.assertEqual(self.chaves_atuais("antigo"), ["antigo"])
+
+    def test_chave_atual_app_le_e_anon_nao_le(self):
+        visao = "contrato.vw_snapshot_chave_atual"
+        self.assertTrue(self.contar("SELECT has_table_privilege('legislativo_app', %s, 'SELECT')", visao))
+        for papel in ("anon", "authenticated"):
+            self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), papel)
 
     def test_dois_setups_preservam_tabela_foto_e_funcao(self):
         from setup_db import aplicar_schemas
