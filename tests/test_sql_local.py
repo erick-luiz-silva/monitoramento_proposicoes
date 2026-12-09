@@ -638,6 +638,54 @@ class SnapshotCarteiraTests(_ComDados):
         self.assertEqual([r[0] for r in self.foto()].count(uuid_teste(12)), 1)
         self.assertEqual(self.contar("SELECT count(*) FROM gestao.snapshot_carteira WHERE chave_agrupamento = 'antigo'"), 1)
 
+    def envelhecer_foto(self):
+        """A foto de hoje passa a ser a de ontem (cenário de fotos de dias diferentes)."""
+        self.cur.execute("UPDATE gestao.snapshot_carteira SET dia = dia - 1 "
+                         "WHERE dia = (now() AT TIME ZONE 'America/Sao_Paulo')::date")
+
+    def chaves_atuais(self, gravada):
+        self.cur.execute("SELECT chave_atual FROM contrato.vw_snapshot_chave_atual "
+                         "WHERE chave_agrupamento = %s", (gravada,))
+        return [r[0] for r in self.cur.fetchall()]
+
+    def test_chave_atual_de_hoje_e_a_chave_gravada(self):
+        self.decidir(uuid_teste(2), [900002], "SIM")
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.assertEqual(self.contar("""SELECT count(*) FROM contrato.vw_snapshot_carteira s
+            JOIN contrato.vw_snapshot_chave_atual USING (chave_agrupamento)
+            WHERE chave_atual IS DISTINCT FROM chave_agrupamento"""), 0)
+        self.assertEqual(self.contar("SELECT count(*) FROM contrato.vw_snapshot_chave_atual"),
+                         self.contar("SELECT count(DISTINCT chave_agrupamento) FROM contrato.vw_snapshot_carteira"))
+
+    def test_chave_atual_segue_o_projeto_que_ganhou_uuid_depois_da_foto(self):
+        # Acompanhada sem UUID entra na foto como 'k900032' e só depois ganha UUID.
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.envelhecer_foto()
+        self.decidir(uuid_teste(40), [900032], "SIM")
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.assertEqual(self.projeto(900032, "chave_agrupamento"), uuid_teste(40))
+        self.assertEqual(self.chaves_atuais("k900032"), [uuid_teste(40)])
+        self.assertEqual(self.chaves_atuais(uuid_teste(40)), [uuid_teste(40)])
+
+    def test_chave_atual_segue_o_uuid_que_substituiu_o_gravado(self):
+        self.decidir(uuid_teste(11), [900011], "SIM")
+        self.decidir(uuid_teste(12), [900012], "SIM")
+        self.cur.execute("""INSERT INTO gestao.snapshot_carteira (dia, chave_agrupamento, em_carteira)
+            VALUES ((now() AT TIME ZONE 'America/Sao_Paulo')::date - 9, 'antigo', false)""")
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.envelhecer_foto()
+        self.cur.execute("UPDATE gestao.projeto SET substituido_por = %s WHERE uuid = %s", (uuid_teste(12), uuid_teste(11)))
+        self.chamar("gestao.gravar_snapshot_carteira")
+        self.assertEqual(self.chaves_atuais(uuid_teste(11)), [uuid_teste(12)])
+        # Chave sem UUID que não é de nenhuma versão conhecida fica como foi gravada.
+        self.assertEqual(self.chaves_atuais("antigo"), ["antigo"])
+
+    def test_chave_atual_app_le_e_anon_nao_le(self):
+        visao = "contrato.vw_snapshot_chave_atual"
+        self.assertTrue(self.contar("SELECT has_table_privilege('legislativo_app', %s, 'SELECT')", visao))
+        for papel in ("anon", "authenticated"):
+            self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), papel)
+
     def test_dois_setups_preservam_tabela_foto_e_funcao(self):
         from setup_db import aplicar_schemas
 
@@ -1320,6 +1368,123 @@ class IndicadoresContratoTests(_ComDados):
             self.assertTrue(self.contar("SELECT has_table_privilege('legislativo_app', %s, 'SELECT')", visao), visao)
             for papel in ("anon", "authenticated"):
                 self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), (papel, visao))
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL não definida")
+class BaseAnalisadaTests(_ComDados):
+    """Retrato da base: contrato.vw_base_analisada (proposições por casa e dia da primeira captura)."""
+
+    LANCAMENTO = "2026-11-06"
+
+    def capturar_camara(self, id_proposicao, *instantes):
+        for instante in instantes:
+            self.cur.execute("INSERT INTO bronze.proposicoes_json (id_proposicao, payload, data_extracao) "
+                             "VALUES (%s, '{}', %s)", (id_proposicao, instante))
+
+    def capturar_senado(self, id_processo, *instantes):
+        for n, instante in enumerate(instantes):
+            self.cur.execute("INSERT INTO bronze.sf_processo_json (id_processo, hash_payload, payload, data_extracao) "
+                             "VALUES (%s, %s, '{}', %s)", (id_processo, f"h{n}", instante))
+
+    def base(self):
+        self.cur.execute("""SELECT casa, sum(qtd_proposicoes)::int,
+                   coalesce(sum(qtd_proposicoes) FILTER (WHERE dia_primeira_captura >= %s), 0)::int
+            FROM contrato.vw_base_analisada GROUP BY casa ORDER BY casa""", (self.LANCAMENTO,))
+        return {casa: (total, novas) for casa, total, novas in self.cur.fetchall()}
+
+    def test_total_por_casa_e_novas_pela_primeira_captura(self):
+        # Capturada antes do lançamento e de novo depois: não é nova.
+        self.capturar_camara(900001, "2026-10-01 08:00", "2026-11-20 08:00")
+        # Primeira captura no dia do lançamento e depois: nova.
+        self.capturar_camara(900002, "2026-11-06 07:30", "2026-11-07 07:30")
+        self.capturar_camara(900003, "2026-11-05 23:59")
+        # Senado: processo 990000021 é a proposição 1990000021 da silver.
+        self.capturar_senado(990000021, "2026-11-10 08:00", "2026-11-12 08:00")
+        self.capturar_senado(990000005, "2026-09-01 08:00", "2026-11-12 08:00")
+        self.atualizar_cache()
+        self.conn.commit()
+
+        self.cur.execute("SELECT casa, count(*)::int FROM silver.proposicao GROUP BY casa")
+        totais = dict(self.cur.fetchall())
+        self.assertEqual(self.base(), {"CD": (totais["CD"], 1), "SF": (totais["SF"], 1)})
+
+    def test_dia_da_primeira_captura_por_proposicao(self):
+        self.capturar_camara(900002, "2026-11-07 07:30", "2026-11-06 07:30")
+        self.atualizar_cache()
+        self.cur.execute("SELECT qtd_proposicoes FROM contrato.vw_base_analisada "
+                         "WHERE casa = 'CD' AND dia_primeira_captura = '2026-11-06'")
+        self.assertEqual(self.cur.fetchall(), [(1,)])
+
+    def test_dia_da_primeira_captura_e_o_de_brasilia(self):
+        # data_extracao é UTC (DEFAULT now() em sessão UTC): 02:00 UTC de 06/11 ainda é 05/11 em
+        # Brasília (não é nova); 03:00 UTC já é 06/11 (nova).
+        self.cur.execute("SET TIME ZONE 'UTC'")
+        self.capturar_camara(900001, "2026-11-06 02:00")
+        self.capturar_camara(900002, "2026-11-06 03:00")
+        self.atualizar_cache()
+        self.cur.execute("SELECT dia_primeira_captura::text, qtd_proposicoes FROM contrato.vw_base_analisada "
+                         "WHERE casa = 'CD' AND dia_primeira_captura IS NOT NULL ORDER BY 1")
+        self.assertEqual(self.cur.fetchall(), [("2026-11-05", 1), ("2026-11-06", 1)])
+        self.assertEqual(self.base()["CD"][1], 1)
+
+    def test_atualizada_pelo_refresh_do_cache(self):
+        import load_api
+
+        self.assertIn("vw_base_analisada", load_api.MATERIALIZADAS)
+        antes = self.base()["CD"]
+        self.capturar_camara(900004, "2026-12-01 08:00")
+        self.assertEqual(self.base()["CD"], antes)  # materializada: só muda no refresh
+        self.atualizar_cache()
+        self.assertEqual(self.base()["CD"], (antes[0], antes[1] + 1))
+
+    def test_app_le_e_anon_nao_le(self):
+        visao = "contrato.vw_base_analisada"
+        self.assertTrue(self.contar("SELECT has_table_privilege('legislativo_app', %s, 'SELECT')", visao))
+        for papel in ("anon", "authenticated"):
+            self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), papel)
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "TEST_DATABASE_URL não definida")
+class TemasVersaoTests(_ComDados):
+    """Retrato da base: contrato.vw_tema_versao (tema oficial de cada versão monitorada, por casa)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cur.execute("""INSERT INTO silver.proposicao (id_proposicao, casa, sigla_tipo, numero, ano, ementa)
+            VALUES (900099, 'CD', 'PL', 99, 2020, 'Dispõe sobre outro assunto')""")  # sem keyword: fora do cache
+        self.cur.execute("""INSERT INTO silver.proposicao_tema (id_proposicao, cod_tema, tema) VALUES
+            (900001, 64, 'Agricultura, Pecuária, Pesca e Extrativismo'),
+            (900001, 48, 'Meio Ambiente e Desenvolvimento Sustentável'),
+            (900021, 64, 'Agricultura, Pecuária, Pesca e Extrativismo'),
+            (1990000021, 33805062, 'Economia e Desenvolvimento / Agropecuária e Abastecimento'),
+            (900099, 64, 'Agricultura, Pecuária, Pesca e Extrativismo')""")
+        self.atualizar_cache()
+
+    def temas(self):
+        self.cur.execute("SELECT id_proposicao, casa, cod_tema, tema FROM contrato.vw_tema_versao ORDER BY 1, 3")
+        return self.cur.fetchall()
+
+    def test_uma_linha_por_versao_e_tema_com_casa_e_nome_completo(self):
+        self.assertEqual(self.temas(), [
+            (900001, "CD", 48, "Meio Ambiente e Desenvolvimento Sustentável"),
+            (900001, "CD", 64, "Agricultura, Pecuária, Pesca e Extrativismo"),
+            (900021, "CD", 64, "Agricultura, Pecuária, Pesca e Extrativismo"),
+            (1990000021, "SF", 33805062, "Economia e Desenvolvimento / Agropecuária e Abastecimento"),
+        ])
+
+    def test_versao_fora_do_monitoramento_nao_aparece(self):
+        self.assertNotIn(900099, [linha[0] for linha in self.temas()])
+
+    def test_traz_a_chave_do_projeto_para_juntar_as_versoes(self):
+        self.cur.execute("""SELECT count(DISTINCT t.chave_agrupamento) FROM contrato.vw_tema_versao t
+            WHERE t.id_proposicao IN (900021, 1990000021)""")
+        self.assertEqual(self.cur.fetchone()[0], 1)  # CD e SF do PL 21 são o mesmo projeto
+
+    def test_app_le_e_anon_nao_le(self):
+        visao = "contrato.vw_tema_versao"
+        self.assertTrue(self.contar("SELECT has_table_privilege('legislativo_app', %s, 'SELECT')", visao))
+        for papel in ("anon", "authenticated"):
+            self.assertFalse(self.contar("SELECT has_table_privilege(%s, %s, 'SELECT')", papel, visao), papel)
 
 
 if __name__ == "__main__":

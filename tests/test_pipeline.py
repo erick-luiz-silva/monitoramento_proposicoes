@@ -1151,6 +1151,8 @@ class InclusaoTests(unittest.TestCase):
 
 class GoldSqlTests(unittest.TestCase):
     SQL_DIR = Path(__file__).resolve().parents[1] / "sql"
+    # Cópias materializadas lidas só pelos contratos, sem view fina em api.
+    CACHE_PRIVADO = ("vw_ultima_tramitacao", "vw_base_analisada")
 
     def view(self, nome):
         sql = re.sub(r"--[^\n]*", "", (self.SQL_DIR / "schema_gold.sql").read_text(encoding="utf-8"))
@@ -1217,7 +1219,7 @@ class GoldSqlTests(unittest.TestCase):
         cache = re.findall(r"CREATE MATERIALIZED VIEW api_cache\.(\w+)", sql)
         self.assertEqual(sorted(cache), sorted(load_api.MATERIALIZADAS))
         # vw_ultima_carga é a única sem cache: lê bronze.controle_execucao direto
-        publicas = [v for v in cache if v != "vw_ultima_tramitacao"]
+        publicas = [v for v in cache if v not in self.CACHE_PRIVADO]
         self.assertEqual(sorted(re.findall(r"CREATE VIEW api\.(\w+)", sql)), sorted(publicas + ["vw_ultima_carga"]))
         # índice único em todas: exigido pelo REFRESH ... CONCURRENTLY
         self.assertEqual(sorted(re.findall(r"CREATE UNIQUE INDEX ON api_cache\.(\w+)", sql)), sorted(cache))
@@ -1295,7 +1297,7 @@ class GoldSqlTests(unittest.TestCase):
         self.assertIn("GRANT SELECT ON api.vw_painel_decisoes TO anon", sql)
         # api = views finas do cache + vw_ultima_carga + a projeção, e nada mais
         api = re.findall(r"CREATE VIEW api\.(\w+)", self.sql_sem_comentarios("schema_api.sql") + sql)
-        publicas = [v for v in load_api.MATERIALIZADAS if v != "vw_ultima_tramitacao"]
+        publicas = [v for v in load_api.MATERIALIZADAS if v not in self.CACHE_PRIVADO]
         self.assertEqual(sorted(api), sorted(publicas + ["vw_ultima_carga", "vw_painel_decisoes"]))
 
     def test_so_a_projecao_le_gestao(self):

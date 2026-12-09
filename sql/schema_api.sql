@@ -61,6 +61,33 @@ FROM api_cache.vw_tramitacoes
 ORDER BY id_proposicao, data_hora DESC NULLS LAST, sequencia DESC;
 CREATE UNIQUE INDEX ON api_cache.vw_ultima_tramitacao (id_proposicao);
 
+-- Base analisada do Retrato da base (/legislativo, aba Indicadores), privada aos contratos:
+-- proposições da silver por casa e dia de Brasília da PRIMEIRA extração no bronze
+-- (data_extracao é o now() da sessão UTC, sem fuso) (Câmara: proposicoes_json; Senado: sf_processo_json, chave 1e9 + id_processo).
+-- Materializada para a aba não varrer o bronze a cada abertura. Sem registro no bronze,
+-- dia NULL (conta só no total). O app soma o total e filtra "novas desde o lançamento".
+-- _id posicional só para o índice único do REFRESH CONCURRENTLY.
+CREATE MATERIALIZED VIEW api_cache.vw_base_analisada AS
+WITH primeira AS (
+    SELECT id_proposicao, min(data_extracao) AS em
+    FROM bronze.proposicoes_json GROUP BY id_proposicao
+    UNION ALL
+    SELECT 1000000000 + id_processo, min(data_extracao)
+    FROM bronze.sf_processo_json GROUP BY id_processo
+),
+por_dia AS (
+    SELECT p.casa,
+           ((pr.em AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo')::date AS dia_primeira_captura,
+           count(*) AS qtd_proposicoes
+    FROM silver.proposicao p
+    LEFT JOIN primeira pr ON pr.id_proposicao = p.id_proposicao
+    GROUP BY 1, 2
+)
+SELECT row_number() OVER (ORDER BY casa, dia_primeira_captura) AS _id,
+       casa, dia_primeira_captura, qtd_proposicoes
+FROM por_dia;
+CREATE UNIQUE INDEX ON api_cache.vw_base_analisada (_id);
+
 -- Item de pauta não tem chave estável (silver.evento_pauta é apagada e reinserida):
 -- _id posicional, só para o índice único do REFRESH CONCURRENTLY e ordem de paginação.
 CREATE MATERIALIZED VIEW api_cache.vw_pautas_monitoradas AS

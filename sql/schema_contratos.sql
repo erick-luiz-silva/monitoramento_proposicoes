@@ -376,6 +376,34 @@ CREATE VIEW contrato.vw_snapshot_carteira AS
 SELECT dia, chave_agrupamento, uuid_projeto, em_carteira, motivo_historico, gravado_em
 FROM gestao.snapshot_carteira;
 
+-- contrato.vw_snapshot_chave_atual — identidade de HOJE de cada chave gravada nas fotos: uma linha
+-- por chave_agrupamento de gestao.snapshot_carteira. Junte fotos de dias diferentes (e com
+-- vw_projeto) por chave_atual. O UUID gravado segue substituido_por até o fim (como
+-- vw_associacao); a chave 'k' || chave_projeto de quem ainda não tinha UUID vira a
+-- chave_agrupamento de hoje da versão chave_projeto em vw_versao (ganhou UUID ou mudou de grupo).
+-- Sem resolução (versão fora do cache, ciclo), chave_atual = a gravada. Visão à parte (e não
+-- coluna de vw_snapshot_carteira) para não pesar nas consultas que só leem as fotos.
+CREATE VIEW contrato.vw_snapshot_chave_atual AS
+WITH RECURSIVE cadeia AS (
+    SELECT uuid AS uuid_origem, uuid AS uuid_atual, substituido_por, 0 AS saltos
+    FROM gestao.projeto
+    UNION ALL
+    SELECT c.uuid_origem, p.uuid, p.substituido_por, c.saltos + 1
+    FROM cadeia c
+    JOIN gestao.projeto p ON p.uuid = c.substituido_por
+    WHERE c.saltos < 20
+),
+gravada AS (
+    SELECT DISTINCT chave_agrupamento, uuid_projeto FROM gestao.snapshot_carteira
+)
+SELECT s.chave_agrupamento,
+       coalesce(c.uuid_atual::text, v.chave_agrupamento, s.chave_agrupamento) AS chave_atual
+FROM gravada s
+LEFT JOIN cadeia c ON c.uuid_origem = s.uuid_projeto AND c.substituido_por IS NULL
+LEFT JOIN contrato.vw_versao v ON s.uuid_projeto IS NULL
+    AND v.id_proposicao = CASE WHEN s.chave_agrupamento ~ '^k[0-9]+$'
+                               THEN substr(s.chave_agrupamento, 2)::bigint END;
+
 -- Substitui a foto inteira do dia em uma transação: projetos que sumiram ou mudaram
 -- de agrupamento não deixam linhas antigas. Inclui acompanhadas sem UUID e o histórico.
 CREATE FUNCTION gestao.gravar_snapshot_carteira() RETURNS void
@@ -533,6 +561,28 @@ WHERE h.diferencas ? 'relevancia'
         WHERE d.uuid_projeto = h.uuid_projeto
           AND d.operacao = 'desfazer_avaliacao'
           AND d.revisao = h.revisao + 1));
+
+-- ---------------------------------------------------------------------------------------------
+-- contrato.vw_base_analisada — Retrato da base (aba Indicadores): proposições capturadas por casa
+-- e dia de Brasília da primeira captura no bronze (NULL sem registro). Lê a cópia materializada
+-- (api_cache, atualizada por load_api no fim de cada carga) para não varrer o bronze a cada leitura.
+-- O total da casa é a soma; "novas desde o lançamento" filtram dia_primeira_captura no app.
+-- ---------------------------------------------------------------------------------------------
+CREATE VIEW contrato.vw_base_analisada AS
+SELECT casa, dia_primeira_captura, qtd_proposicoes::int AS qtd_proposicoes
+FROM api_cache.vw_base_analisada;
+
+-- ---------------------------------------------------------------------------------------------
+-- contrato.vw_tema_versao — Retrato da base (aba Indicadores): temas oficiais de cada versão
+-- monitorada (a mesma população de contrato.vw_versao), por casa. Câmara e Senado vêm da mesma
+-- silver.proposicao_tema; o nome do tema do Senado fica completo, com os níveis separados por
+-- " / " (a tela mostra só o último). cod_tema do Senado tem 8 dígitos e não colide com o da Câmara.
+-- chave_agrupamento é a do projeto da versão: o app conta projetos distintos por tema.
+-- ---------------------------------------------------------------------------------------------
+CREATE VIEW contrato.vw_tema_versao AS
+SELECT v.id_proposicao, v.casa, v.chave_agrupamento, t.cod_tema, t.tema
+FROM silver.proposicao_tema t
+JOIN contrato.vw_versao v ON v.id_proposicao = t.id_proposicao;
 
 -- ---------------------------------------------------------------------------------------------
 -- contrato.vw_frescor — uma linha: últimas cargas bem-sucedidas (horário de Brasília) e falhas
