@@ -62,4 +62,8 @@ KEYWORDS = [
     ("gaiolas", r"\mgaiol", None),
     ("animais domésticos", r"\manima.*\mdoméstic", _CTX_PRODUCAO),
     ("bem-estar animal", r"\mbem.estar.*\manima", _CTX_PRODUCAO),
+    # Sem contexto de produção, de propósito: mudança na Lei 9.605 (crimes ambientais)
+    # pode alcançar a criação comercial mesmo sem citá-la. "animais" só afasta
+    # maus-tratos a pessoas (idosos, crianças).
+    ("maus-tratos animais", r"\mmaus.trato", r"\manima"),
 ]
