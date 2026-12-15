@@ -85,6 +85,14 @@ class KeywordPatternTests(unittest.TestCase):
             "Tipifica maus-tratos contra animais domésticos"
         ))
 
+    def test_maus_tratos_animais(self):
+        rotulo = "maus-tratos animais"
+        self.assertIn(rotulo, _rotulos_que_casam("Aumenta a pena do crime de maus-tratos a animais"))
+        self.assertIn(rotulo, _rotulos_que_casam("Proteção de animais vítimas de maus tratos"))
+        self.assertIn(rotulo, _rotulos_que_casam("Altera a Lei nº 9.605", "Maus-tratos, animal doméstico"))
+        self.assertNotIn(rotulo, _rotulos_que_casam("Pune maus-tratos contra idosos"))
+        self.assertNotIn(rotulo, _rotulos_que_casam("Dispõe sobre a guarda de animais"))
+
 
 if __name__ == "__main__":
     unittest.main()
